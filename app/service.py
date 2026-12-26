@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
-from app.ai_adapter import CloudAIAdapter
+from app.ai_adapter import create_ai_adapter
 from app.collect import (
     DBLockedError,
     SchemaChangedError,
@@ -103,13 +103,8 @@ class JjokjipsaService:
 
     @staticmethod
     def _default_ai(cfg: AppConfig) -> Optional[AIAdapter]:
-        if cfg.enable_ai and cfg.ai_api_key:
-            return CloudAIAdapter(
-                cfg.ai_provider,
-                cfg.ai_api_key,
-                mode=cfg.ai_mode,
-                privacy_config=cfg.to_privacy_config(for_calendar=False),
-            )
+        if cfg.enable_ai and (cfg.ai_mode == "cli" or cfg.ai_api_key):
+            return create_ai_adapter(cfg)
         return None
 
     def update_config(self, config: AppConfig) -> None:

@@ -30,7 +30,7 @@ from PIL import ImageTk
 
 from app import APP_DISPLAY_NAME, __version__, dry_run, theme, ui
 from app.collect import DBLockedError, compute_bootstrap_cursor
-from app.config import AppConfig, load_config
+from app.config import AppConfig, load_config, set_windows_autostart
 from app.notify_telegram import TelegramError, TelegramNotifier
 from app.service import JjokjipsaService, TickResult
 from app.state import get_default_data_dir
@@ -473,7 +473,9 @@ class JjokjipsaApp:
             self._settings.lift()
             self._settings.focus_force()
             return
-        self._settings = ui.SettingsDialog(self.root, self.cfg, self._apply_config)
+        self._settings = ui.SettingsDialog(
+            self.root, self.cfg, self._apply_config, on_update_found=self._prompt_update
+        )
 
     def _apply_config(self, cfg: AppConfig) -> None:
         self.cfg = cfg
@@ -652,6 +654,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 root.destroy()
                 return 0
             cfg = result
+
+        if cfg.start_with_windows and getattr(sys, "frozen", False):
+            # .exe를 다른 폴더로 옮겨 실행한 경우에도 시작 프로그램 경로를 최신 위치로 맞춘다.
+            set_windows_autostart(True)
 
         try:
             app = JjokjipsaApp(root, cfg)

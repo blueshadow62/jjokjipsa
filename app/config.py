@@ -13,7 +13,8 @@ from app.models import PrivacyConfig, PrivacyMode
 from app.state import get_default_data_dir
 
 RealtimeFilter = Literal["all", "todo_only"]
-AiMode = Literal["ambiguous_only", "all"]
+AiMode = Literal["api", "cli"]
+AiScope = Literal["ambiguous_only", "all"]
 
 
 def get_default_config_path() -> Path:
@@ -61,7 +62,11 @@ class AppConfig:
     enable_ai: bool = False
     ai_provider: str = "openai"                       # openai | gemini | claude
     ai_api_key: str = ""
-    ai_mode: AiMode = "ambiguous_only"                # "ambiguous_only" | "all"
+    ai_scope: AiScope = "ambiguous_only"              # "ambiguous_only" | "all"
+    ai_mode: AiMode = "api"                           # "api" | "cli"(PC에 로그인된 로컬 CLI)
+    ai_cli_provider: str = "claude_code"              # claude_code | codex | antigravity
+    ai_cli_path: str = ""                             # 비어 있으면 자동 탐색
+    ai_cli_model: str = ""                            # 비어 있으면 CLI 기본 모델
 
     # 6. Windows 실행 옵션
     start_with_windows: bool = False
@@ -85,6 +90,11 @@ def load_config(path: Optional[Path] = None) -> AppConfig:
             return AppConfig()
     except (OSError, json.JSONDecodeError):
         return AppConfig()
+
+    # v1.0.0에서는 ai_mode가 호출 범위였다. 옛 값을 ai_scope로 옮긴다.
+    if raw.get("ai_mode") in ("ambiguous_only", "all"):
+        raw.setdefault("ai_scope", raw["ai_mode"])
+        raw["ai_mode"] = "api"
 
     valid_keys = set(AppConfig.__dataclass_fields__.keys())
     filtered = {k: v for k, v in raw.items() if k in valid_keys}

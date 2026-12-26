@@ -2,5 +2,5 @@
 
 APP_NAME = "Jjokjipsa"
 APP_DISPLAY_NAME = "쪽집사"
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 GITHUB_REPO = "blueshadow62/jjokjipsa"

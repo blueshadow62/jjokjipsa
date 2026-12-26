@@ -18,8 +18,15 @@ from typing import Any, Callable, Optional
 
 from PIL import Image, ImageDraw, ImageTk
 
-from app import APP_DISPLAY_NAME, theme
-from app.ai_adapter import AIAdapterError, CloudAIAdapter
+from app import APP_DISPLAY_NAME, GITHUB_REPO, __version__, theme
+from app.updater import check_for_update
+from app.ai_adapter import (
+    AIAdapterError,
+    CloudAIAdapter,
+    LocalCLIAdapter,
+    detect_cli_executable,
+    is_valid_cli_model,
+)
 from app.config import AppConfig, save_config, set_windows_autostart
 from app.discovery import check_db_compatibility, find_coolmsg_dbs
 from app.models import DBInfo, PrivacyConfig
@@ -42,6 +49,15 @@ _GOOGLE_SECRET_RE = re.compile(r"ya29\.[\w.-]+|1//[\w-]+|GOCSPX-[\w-]+")
 _HHMM_RE = re.compile(r"(\d{1,2}):(\d{2})")
 
 _AI_PROVIDERS = {"openai": "OpenAI", "gemini": "Google Gemini", "claude": "Anthropic Claude"}
+_AI_CLIS = {
+    "claude_code": "Claude Code (claude)", "codex": "Codex CLI (codex)", "antigravity": "Antigravity (agy)"
+}
+_AI_NOTES = {
+    "api": "AI를 적용하는 쪽지의 제목과 본문은 위의 보안 수준과 관계없이 가리지 않은 원문으로 "
+    "선택한 제공사에 전송됩니다. 학교 지침을 확인한 뒤 사용하십시오.",
+    "cli": "이 PC에 설치하고 로그인한 AI 프로그램을 사용합니다. AI를 적용하는 쪽지는 이름·연락처 등 "
+    "알려진 형식의 개인정보를 가린 뒤 그 프로그램의 회사 서버로 전송됩니다. 학교 지침을 확인한 뒤 사용하십시오.",
+}
 
 _GOOGLE_CREDENTIALS_URL = "https://console.cloud.google.com/apis/credentials"
 _GOOGLE_CALENDAR_API_URL = "https://console.cloud.google.com/apis/library/calendar-json.googleapis.com"
@@ -484,6 +500,8 @@ def describe_ai_error(exc: BaseException) -> str:
         return f"제공사 서버 오류입니다 (HTTP {code}). 잠시 뒤에 다시 시도하십시오."
     if text.startswith("통신/응답 오류"):
         return "AI 서버에 연결할 수 없습니다. 인터넷 연결과 학교 방화벽을 확인하십시오."
+    if text.startswith("CLI"):  # LocalCLIAdapter가 만든 문장이며 CLI 출력은 담지 않는다.
+        return text
     if text.startswith("AI 응답"):
         return "AI 서버에 연결했지만 응답 형식이 맞지 않습니다. 다시 시도하십시오."
     return f"AI 연결을 확인하지 못했습니다 ({type(exc).__name__})."
@@ -1254,42 +1272,50 @@ class SecurityPanel(ttk.Frame):
 
 
 class AiPanel(ttk.Frame):
-    """선택 AI 요약·추출 설정."""
+    """선택 AI 요약·추출 설정 (로컬 CLI 또는 클라우드 API 키)."""
 
     def __init__(self, parent: tk.Misc, cfg: AppConfig) -> None:
         super().__init__(parent)
         self.enabled = tk.BooleanVar(self, cfg.enable_ai)
+        self.connection = tk.StringVar(self, "cli" if cfg.ai_mode == "cli" else "api")
         self.provider = tk.StringVar(self, _AI_PROVIDERS.get(cfg.ai_provider, _AI_PROVIDERS["openai"]))
         self.api_key = tk.StringVar(self, cfg.ai_api_key)
-        self.mode = tk.StringVar(self, "all" if cfg.ai_mode == "all" else "ambiguous_only")
+        self.cli_provider = tk.StringVar(self, _AI_CLIS.get(cfg.ai_cli_provider, _AI_CLIS["claude_code"]))
+        self.cli_path = tk.StringVar(self, cfg.ai_cli_path)
+        self.cli_model = tk.StringVar(self, cfg.ai_cli_model)
+        self.mode = tk.StringVar(self, "all" if cfg.ai_scope == "all" else "ambiguous_only")
         self._busy = False
+        gap = _px(self, 8)
 
-        # AI 어댑터는 가리기 전의 제목·본문을 보낸다. 전송 보안 수준이 적용된다고 오해하지 않게 알린다.
         box = ttk.Frame(
-            _section(
-                self,
-                "AI 요약 (선택)",
-                "AI가 쪽지에서 기한과 할 일을 찾아 정리합니다. AI를 적용하는 쪽지의 제목과 본문은 "
-                "위의 보안 수준과 관계없이 가리지 않은 원문으로 선택한 제공사에 전송됩니다. "
-                "학교 지침을 확인한 뒤 사용하십시오.",
-            ),
-            style="Card.TFrame",
+            _section(self, "AI 요약 (선택)", "AI가 쪽지에서 기한과 할 일을 찾아 정리합니다."), style="Card.TFrame"
         )
         box.pack(fill="x")
-        box.columnconfigure(1, weight=1)
+        box.columnconfigure(0, weight=1)
         ttk.Checkbutton(box, text="AI 요약 사용", variable=self.enabled, command=self._sync).grid(
-            row=0, column=0, columnspan=2, sticky="w"
+            row=0, column=0, sticky="w"
         )
-        ttk.Label(box, text="제공사", style="Card.TLabel").grid(row=1, column=0, sticky="w")
-        self._provider_box = ttk.Combobox(
-            box, textvariable=self.provider, values=list(_AI_PROVIDERS.values()), state="readonly", width=20
+        connections = ttk.Frame(box, style="Card.TFrame")
+        connections.grid(row=1, column=0, sticky="w", pady=(gap, 0))
+        self._cli_radio = ttk.Radiobutton(
+            connections, text="로컬 CLI 연동 (API 키 불필요)", value="cli", variable=self.connection, command=self._switch
         )
-        self._provider_box.grid(row=1, column=1, sticky="w", padx=_px(self, 8), pady=_px(self, 8))
-        ttk.Label(box, text="API 키", style="Card.TLabel").grid(row=2, column=0, sticky="w")
-        self._key_entry = ttk.Entry(box, textvariable=self.api_key, show="●")
-        self._key_entry.grid(row=2, column=1, sticky="ew", padx=(_px(self, 8), 0))
+        self._api_radio = ttk.Radiobutton(
+            connections, text="클라우드 API 키", value="api", variable=self.connection, command=self._switch
+        )
+        for w in (self._cli_radio, self._api_radio):
+            w.pack(side="left", padx=(0, _px(self, 16)))
+        # 전송 내용이 연결 방식마다 다르다. 전송 보안 수준이 적용된다고 오해하지 않게 알린다.
+        self._privacy_note = _note(box, "")
+        self._privacy_note.grid(row=2, column=0, sticky="ew", pady=(_px(self, 4), gap))
+
+        self._api_form = self._build_api_form(box)
+        self._cli_form = self._build_cli_form(box)
+        for form in (self._api_form, self._cli_form):
+            form.grid(row=3, column=0, sticky="ew")
+
         modes = ttk.Frame(box, style="Card.TFrame")
-        modes.grid(row=3, column=0, columnspan=2, sticky="w", pady=_px(self, 8))
+        modes.grid(row=4, column=0, sticky="w", pady=gap)
         self._mode_widgets: list[tk.Widget] = [
             ttk.Radiobutton(
                 modes, text="애매한 쪽지만 AI 보정 (비용 최소, 추천)", value="ambiguous_only", variable=self.mode
@@ -1298,21 +1324,141 @@ class AiPanel(ttk.Frame):
         ]
         for w in self._mode_widgets:
             w.pack(anchor="w")
-        self._test_btn = _button(box, "AI 연결 테스트", self.test_connection)
-        self._test_btn.grid(row=4, column=0, columnspan=2, sticky="w")
+        tests = ttk.Frame(box, style="Card.TFrame")
+        tests.grid(row=5, column=0, sticky="w")
+        self._test_btn = _button(tests, "AI 연결 테스트", self.test_connection)
+        self._cli_test_btn = _button(tests, "CLI 연결 테스트", self.test_connection)
+        for button in (self._test_btn, self._cli_test_btn):
+            button.grid(row=0, column=0)
         self.status = _note(box, "", style="Card.TLabel")
-        self.status.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(_px(self, 12), 0))
-        self.status.grid_remove()
+        self.status.grid(row=6, column=0, sticky="ew", pady=(_px(self, 12), 0))
+        self._switch()
+
+    def _build_api_form(self, parent: tk.Misc) -> ttk.Frame:
+        gap = _px(self, 8)
+        form = ttk.Frame(parent, style="Card.TFrame")
+        form.columnconfigure(1, weight=1)
+        ttk.Label(form, text="제공사", style="Card.TLabel").grid(row=0, column=0, sticky="w")
+        self._provider_box = ttk.Combobox(
+            form, textvariable=self.provider, values=list(_AI_PROVIDERS.values()), state="readonly", width=20
+        )
+        self._provider_box.grid(row=0, column=1, sticky="w", padx=gap, pady=gap)
+        ttk.Label(form, text="API 키", style="Card.TLabel").grid(row=1, column=0, sticky="w")
+        self._key_entry = ttk.Entry(form, textvariable=self.api_key, show="●")
+        self._key_entry.grid(row=1, column=1, sticky="ew", padx=(gap, 0))
+        return form
+
+    def _build_cli_form(self, parent: tk.Misc) -> ttk.Frame:
+        gap = _px(self, 8)
+        form = ttk.Frame(parent, style="Card.TFrame")
+        form.columnconfigure(1, weight=1)
+        ttk.Label(form, text="CLI 선택", style="Card.TLabel").grid(row=0, column=0, sticky="w")
+        self._cli_box = ttk.Combobox(
+            form, textvariable=self.cli_provider, values=list(_AI_CLIS.values()), state="readonly", width=24
+        )
+        self._cli_box.grid(row=0, column=1, sticky="w", padx=gap, pady=gap)
+        self._cli_box.bind("<<ComboboxSelected>>", self._on_cli_selected)
+        ttk.Label(form, text="실행 파일", style="Card.TLabel").grid(row=1, column=0, sticky="w")
+        path_entry = ttk.Entry(form, textvariable=self.cli_path)
+        path_entry.grid(row=1, column=1, sticky="ew", padx=gap)
+        find_btn = _button(form, "자동 찾기", self.find_cli)
+        find_btn.grid(row=1, column=2)
+        browse_btn = _button(form, "찾아보기", self.browse_cli)
+        browse_btn.grid(row=1, column=3, padx=(gap, 0))
+        self.cli_status = _note(form, "", style="Card.TLabel")
+        self.cli_status.grid(row=2, column=1, columnspan=3, sticky="ew", padx=(gap, 0), pady=gap)
+        ttk.Label(form, text="모델", style="Card.TLabel").grid(row=3, column=0, sticky="w")
+        model_entry = ttk.Entry(form, textvariable=self.cli_model)
+        model_entry.grid(row=3, column=1, columnspan=3, sticky="ew", padx=(gap, 0))
+        _note(form, "비워두면 CLI 기본 모델 사용").grid(row=4, column=1, columnspan=3, sticky="ew", padx=(gap, 0))
+        self._cli_widgets: list[tk.Widget] = [path_entry, find_btn, browse_btn, model_entry]
+        return form
+
+    def _uses_cli(self) -> bool:
+        return self.connection.get() == "cli"
+
+    def _switch(self) -> None:
+        cli = self._uses_cli()
+        self._privacy_note.configure(text=_AI_NOTES["cli" if cli else "api"])
+        for widget, shown in (
+            (self._cli_form, cli), (self._cli_test_btn, cli), (self._api_form, not cli), (self._test_btn, not cli)
+        ):
+            if shown:
+                widget.grid()
+            else:
+                widget.grid_remove()
+        self.status.grid_remove()  # 다른 연결 방식의 시험 결과를 남겨 두지 않는다.
         self._sync()
+        if cli:
+            self._detect_cli()
 
     def _sync(self) -> None:
         on = self.enabled.get()
-        self._provider_box.configure(state="readonly" if on else "disabled")
-        _set_enabled([self._key_entry, *self._mode_widgets], on)
-        _set_enabled([self._test_btn], on and not self._busy)
+        idle = on and not self._busy
+        self._provider_box.configure(state="readonly" if idle else "disabled")
+        self._cli_box.configure(state="readonly" if idle else "disabled")
+        _set_enabled([self._cli_radio, self._api_radio, self._test_btn, self._cli_test_btn], idle)
+        _set_enabled([self._key_entry, *self._cli_widgets], idle)
+        _set_enabled(self._mode_widgets, on)
 
     def _provider_key(self) -> str:
         return next(k for k, v in _AI_PROVIDERS.items() if v == self.provider.get())
+
+    # 로컬 CLI
+
+    def _cli_key(self) -> str:
+        return next(k for k, v in _AI_CLIS.items() if v == self.cli_provider.get())
+
+    def _cli_path_value(self) -> str:
+        # 탐색기의 '경로로 복사'는 경로를 큰따옴표로 감싼다.
+        return self.cli_path.get().strip().strip('"')
+
+    def _on_cli_selected(self, _event: Optional[tk.Event] = None) -> None:
+        self._cli_box.selection_clear()
+        self.cli_path.set("")  # 앞서 고른 CLI의 경로로 다른 CLI를 실행하지 않게 한다.
+        self.status.grid_remove()
+        self._detect_cli()
+
+    def _detect_cli(self, *, fill: bool = False) -> None:
+        provider, path = self._cli_key(), self._cli_path_value()
+        _set_status(self.cli_status, "실행 파일을 찾는 중입니다…")
+
+        def done(found: Optional[str], _error: Optional[BaseException]) -> None:
+            if (provider, path) != (self._cli_key(), self._cli_path_value()):
+                return  # 찾는 동안 선택이 바뀌었다.
+            if found is None:
+                _set_status(
+                    self.cli_status, "실행 파일을 찾지 못했습니다. CLI를 설치하거나 '찾아보기'로 지정하십시오.", ok=False
+                )
+                return
+            if fill:
+                self.cli_path.set(found)
+            _set_status(self.cli_status, f"실행 파일을 찾았습니다.\n{found}", ok=True)
+
+        run_in_background(self, lambda: detect_cli_executable(provider, path), done)
+
+    def find_cli(self) -> None:
+        self.cli_path.set("")
+        self._detect_cli(fill=True)
+
+    def browse_cli(self) -> None:
+        name = filedialog.askopenfilename(
+            parent=self,
+            title="AI CLI 실행 파일 선택",
+            filetypes=[("실행 파일", "*.exe *.cmd *.bat *.ps1"), ("모든 파일", "*.*")],
+        )
+        if name:
+            self.cli_path.set(str(Path(name)))
+            self._detect_cli()
+
+    def _cli_error(self) -> Optional[str]:
+        if not is_valid_cli_model(self.cli_model.get().strip()):
+            return "모델 이름에 쓸 수 없는 글자가 있습니다. 영문·숫자로 된 모델 이름을 입력하거나 비워 두십시오."
+        if detect_cli_executable(self._cli_key(), self._cli_path_value()) is None:
+            return f"{self.cli_provider.get()} 실행 파일을 찾지 못했습니다. 설치 상태와 경로를 확인하십시오."
+        return None
+
+    # 클라우드 API
 
     def _key_error(self) -> Optional[str]:
         key = self.api_key.get().strip()
@@ -1322,13 +1468,21 @@ class AiPanel(ttk.Frame):
             return "AI API 키에 공백이나 한글이 있습니다. 키 전체를 다시 붙여 넣으십시오."
         return None
 
+    def _problem(self) -> Optional[str]:
+        return self._cli_error() if self._uses_cli() else self._key_error()
+
     def test_connection(self) -> None:
-        problem = self._key_error()
+        problem = self._problem()
         if problem:
             _set_status(self.status, problem, ok=False)
             return
-        name = self.provider.get()
-        adapter = CloudAIAdapter(self._provider_key(), self.api_key.get().strip(), mode=self.mode.get())
+        adapter: CloudAIAdapter | LocalCLIAdapter
+        if self._uses_cli():
+            name = self.cli_provider.get()
+            adapter = LocalCLIAdapter(self._cli_key(), self._cli_path_value(), model=self.cli_model.get())
+        else:
+            name = self.provider.get()
+            adapter = CloudAIAdapter(self._provider_key(), self.api_key.get().strip(), mode=self.mode.get())
         self._busy = True
         self._sync()
         _set_status(self.status, f"{name} 연결을 확인하는 중입니다…")
@@ -1345,16 +1499,20 @@ class AiPanel(ttk.Frame):
         run_in_background(self, adapter.test_connection, done)
 
     def validate(self) -> Optional[str]:
-        problem = self._key_error() if self.enabled.get() else None
+        problem = self._problem() if self.enabled.get() else None
         if problem:
             return f"{problem}\nAI를 쓰지 않으려면 'AI 요약 사용'의 선택을 해제하십시오."
         return None
 
     def apply(self, cfg: AppConfig) -> None:
         cfg.enable_ai = self.enabled.get()
+        cfg.ai_mode = "cli" if self._uses_cli() else "api"
         cfg.ai_provider = self._provider_key()
         cfg.ai_api_key = self.api_key.get().strip()
-        cfg.ai_mode = "all" if self.mode.get() == "all" else "ambiguous_only"
+        cfg.ai_cli_provider = self._cli_key()
+        cfg.ai_cli_path = self._cli_path_value()
+        cfg.ai_cli_model = self.cli_model.get().strip()
+        cfg.ai_scope = "all" if self.mode.get() == "all" else "ambiguous_only"
 
 
 # ---- 창 ----
@@ -1503,11 +1661,64 @@ def run_setup_wizard(root: tk.Tk, cfg: AppConfig) -> Optional[AppConfig]:
     return wizard.result
 
 
+class UpdatePanel(ttk.Frame):
+    """현재 버전 표시 및 GitHub 릴리스 업데이트 확인."""
+
+    def __init__(
+        self, parent: tk.Misc, on_update_found: Optional[Callable[[Any], None]] = None
+    ) -> None:
+        super().__init__(parent)
+        self._on_update_found = on_update_found
+        self._busy = False
+        body = _section(
+            self,
+            "프로그램 정보 / 업데이트",
+            f"현재 버전: v{__version__} · GitHub 최신 릴리스를 확인하고 SHA-256 검증 후 1클릭으로 업데이트합니다.",
+        )
+        actions = ttk.Frame(body, style="Card.TFrame")
+        actions.pack(anchor="w")
+        self._check_btn = _button(actions, "업데이트 확인", self.check_update)
+        self._check_btn.pack(side="left")
+        _link(actions, "GitHub 릴리스 열기 ↗", f"https://github.com/{GITHUB_REPO}/releases").pack(
+            side="left", padx=(_px(self, 16), 0)
+        )
+        self.status = _note(body, "", style="Card.TLabel")
+        self.status.pack(fill="x", pady=(_px(self, 12), 0))
+        self.status.pack_forget()
+
+    def check_update(self) -> None:
+        if self._busy:
+            return
+        self._busy = True
+        self._check_btn.configure(state="disabled")
+        self.status.pack(fill="x", pady=(_px(self, 12), 0))
+        _set_status(self.status, "최신 버전을 확인하는 중입니다…")
+
+        def done(release: Any, error: Optional[BaseException]) -> None:
+            self._busy = False
+            self._check_btn.configure(state="normal")
+            if error is not None:
+                _set_status(self.status, str(error), ok=False)
+                return
+            if release is None:
+                _set_status(self.status, f"현재 최신 버전(v{__version__})을 사용 중입니다.", ok=True)
+                return
+            _set_status(self.status, f"새 버전 v{release.version}이 출시되었습니다.", ok=True)
+            if self._on_update_found is not None:
+                self._on_update_found(release)
+
+        run_in_background(self, check_for_update, done)
+
+
 class SettingsDialog(tk.Toplevel):
     """설정 창. 저장하면 on_saved(새 설정)을 부르고 닫는다."""
 
     def __init__(
-        self, parent: tk.Misc, cfg: AppConfig, on_saved: Optional[Callable[[AppConfig], None]] = None
+        self,
+        parent: tk.Misc,
+        cfg: AppConfig,
+        on_saved: Optional[Callable[[AppConfig], None]] = None,
+        on_update_found: Optional[Callable[[Any], None]] = None,
     ) -> None:
         super().__init__(parent, background=theme.COLOR["bg_canvas"])
         self.title(f"{APP_DISPLAY_NAME} 설정")
@@ -1526,10 +1737,11 @@ class SettingsDialog(tk.Toplevel):
             self.notebook.add(page, text=text)
         self.db = DbPanel(pages[0].body, cfg, allow_unchanged=True)
         self.startup = StartupPanel(pages[0].body, cfg)
+        self.update_panel = UpdatePanel(pages[0].body, on_update_found=on_update_found)
         self.channel = ChannelPanel(pages[1].body, cfg)
         self.security = SecurityPanel(pages[2].body, cfg)
         self.ai = AiPanel(pages[2].body, cfg)
-        for panel in (self.db, self.startup, self.channel, self.security, self.ai):
+        for panel in (self.db, self.startup, self.update_panel, self.channel, self.security, self.ai):
             panel.pack(fill="x")
         self._panels = [
             (0, self.db), (0, self.startup), (1, self.channel), (2, self.security), (2, self.ai)
