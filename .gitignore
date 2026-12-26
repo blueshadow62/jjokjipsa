@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# PyInstaller build outputs (release binaries are uploaded to GitHub Releases)
+build/Jjokjipsa/
+dist/
+
+# User secrets, local DBs, logs, and dry-run reports (NEVER commit)
+*.udb
+*.db
+*.log
+config.json
+token.json
+client_secret*.json
+dry_run*.html
+
+# Editor / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

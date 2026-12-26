@@ -1,0 +1,5 @@
+# 쪽집사 (Jjokjipsa) 런타임 및 배포 빌드 의존성
+# 코어 기능(수집·추출·보안·텔레그램·GUI)은 Python 표준 라이브러리 + Pillow만으로 동작합니다.
+Pillow>=10.0.0
+pystray>=0.19.5
+pyinstaller>=6.0.0

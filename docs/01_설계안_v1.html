@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8">
+<title>쿨메신저 할 일 추출 프로그램 설계안</title>
+<meta name="author" content="류기현"><meta name="keywords" content="쿨메신저, 할 일, 구글 캘린더, 설계안">
+<style>
+@page{size:A4;margin:16mm 15mm}
+body{font-family:"Malgun Gothic",sans-serif;font-size:10.5pt;line-height:1.55;color:#222;word-break:keep-all;-webkit-print-color-adjust:exact;print-color-adjust:exact;max-width:180mm;margin:auto}
+h1{font-size:16pt;border-bottom:2px solid #345;padding-bottom:4px}
+h2{font-size:12.5pt;color:#234;margin-top:18px;break-after:avoid}
+table{border-collapse:collapse;width:100%;margin:6px 0;break-inside:avoid}
+thead{display:table-header-group}
+th,td{border:1px solid #bbb;padding:4px 6px;vertical-align:top}
+th{background:#e8eef4}
+.card{border:1px solid #c9d3dd;background:#f6f8fa;padding:8px 10px;border-radius:4px;break-inside:avoid;margin:8px 0}
+.warn{border-color:#d9a;background:#fdf3f3}
+svg{break-inside:avoid}
+code{font-family:Consolas,monospace;font-size:9.5pt;background:#eef}
+</style></head><body>
+<h1>쿨메신저 할 일 추출 프로그램 설계안</h1>
+<p>작성 2026-12-18. 조사는 읽기 전용으로 했고, 메시지 내용은 이 문서에 옮기지 않았습니다.</p>
+
+<h2>1. 조사 결과: 메시지 저장 위치와 형식</h2>
+<table><thead><tr><th>항목</th><th>점검 결과</th></tr></thead><tbody>
+<tr><td>프로그램</td><td><code>C:\Program Files (x86)\CoolMessenger Gentoo\CoolMessenger.exe</code> (실행 중)</td></tr>
+<tr><td>현재 메시지 DB</td><td><code>%LOCALAPPDATA%\CoolMessenger\Memo\&lt;이름&gt;.udb</code> (약 594MB, WAL 파일 함께 사용)</td></tr>
+<tr><td>옛 메시지 DB</td><td><code>문서\CoolMessenger Files\Memo_old\*.udb</code> (2021년까지)</td></tr>
+<tr><td>파일 형식</td><td>확장자만 <code>.udb</code>인 일반 SQLite 3 DB. 표 <code>tbl_recv</code>(받은 쪽지 28,152건), <code>tbl_send</code>(보낸 쪽지 9,601건), <code>tbl_member</code>, <code>tbl_alarm</code></td></tr>
+<tr><td>암호화</td><td><b>없음.</b> DB 파일 암호화 없음, Windows EFS 없음</td></tr>
+<tr><td>본문 <code>MessageBody</code></td><td><code>{COMP}</code> + base64 + zlib 압축 + UTF-16LE HTML. 암호화가 아니라 압축이며 500건 시험에서 모두 풀림</td></tr>
+<tr><td>본문 <code>MessageText</code></td><td>본문의 평문(태그 제거본). <b>추출에는 이 열을 씀</b></td></tr>
+<tr><td>그 밖의 열</td><td><code>Title</code>(제목), <code>Sender</code>(이름(부서)), <code>ReceiveDate</code>, <code>FilePath</code>(첨부), <code>IsUnRead</code>, <code>MessageKey</code>(증가하는 번호)</td></tr>
+<tr><td>날짜 형식</td><td>문자열 <code>2026/12/17 16:22:34 (목)</code>. 요일이 한글·영문 섞임 → SQL 날짜 함수로 비교 불가, 코드에서 풀어야 함</td></tr>
+<tr><td>첨부 파일</td><td><code>문서\CoolMessenger Files\Received Files\</code>에 원본 그대로</td></tr>
+<tr><td>대화(Chat)</td><td><code>Chat\*.txt</code> UTF-16 평문. 저장한 대화만 있어 수집 대상에서 뺌</td></tr>
+</tbody></table>
+
+<h2>2. 프로그램 흐름</h2>
+<svg viewBox="0 0 680 150" width="100%" xmlns="http://www.w3.org/2000/svg" font-family="Malgun Gothic" font-size="12">
+<defs><marker id="a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8z" fill="#345"/></marker></defs>
+<g fill="#e8eef4" stroke="#345">
+<rect x="5" y="40" width="140" height="64" rx="6"/><rect x="180" y="40" width="140" height="64" rx="6"/>
+<rect x="355" y="40" width="140" height="64" rx="6"/><rect x="530" y="40" width="145" height="64" rx="6"/></g>
+<g text-anchor="middle" fill="#123">
+<text x="75" y="64" font-weight="bold">① 수집</text><text x="75" y="82">DB 사본에서</text><text x="75" y="97">새 MessageKey만</text>
+<text x="250" y="64" font-weight="bold">② 추출</text><text x="250" y="82">규칙(날짜·기한어)</text><text x="250" y="97">+ 선택적 AI</text>
+<text x="425" y="64" font-weight="bold">③ 저장</text><text x="425" y="82">기한 있음 → 캘린더</text><text x="425" y="97">기한 없음 → 목록</text>
+<text x="602" y="64" font-weight="bold">④ 아침 알림</text><text x="602" y="82">Windows 알림 +</text><text x="602" y="97">캘린더 휴대폰 알림</text></g>
+<g stroke="#345" stroke-width="2" marker-end="url(#a)"><line x1="145" y1="72" x2="178" y2="72"/><line x1="320" y1="72" x2="353" y2="72"/><line x1="495" y1="72" x2="528" y2="72"/></g>
+<text x="340" y="135" text-anchor="middle" fill="#555">Windows 작업 스케줄러: 로그온 때 + 매시 실행(①~③), 매일 아침 한 번 ④</text>
+</svg>
+
+<h2>3. 단계별 설계</h2>
+<table><thead><tr><th style="width:18%">단계</th><th>방법</th><th style="width:28%">이유</th></tr></thead><tbody>
+<tr><td>① 수집</td><td>원본 <code>.udb</code>·<code>-wal</code>·<code>-shm</code>을 공유 읽기로 임시 폴더에 복사 → 사본을 읽음 → 처리한 마지막 <code>MessageKey</code>를 <code>state.json</code>에 기록</td><td>실행 중인 쿨메신저 DB에 손대지 않음. WAL까지 복사해야 최근 쪽지가 빠지지 않음</td></tr>
+<tr><td>② 추출(규칙)</td><td><code>Title</code>+<code>MessageText</code>에서 날짜 표현(12월 20일, 12. 20., 12/20, 내일, 다음 주 금요일)과 기한어(까지, 제출, 회신, 마감, 협조) 탐지 → 날짜·할 일 문장 뽑기</td><td>무료·빠름·외부 전송 없음</td></tr>
+<tr><td>② 추출(AI, 선택)</td><td>규칙이 '기한어는 있는데 날짜가 모호'로 표시한 쪽지만 Claude API(Haiku)로 보냄. 학생 이름·전화번호는 보내기 전에 가림</td><td>비용·개인정보 노출을 최소화</td></tr>
+<tr><td>③ 저장</td><td>구글 캘린더 '쿨메신저 할 일' 전용 캘린더에 종일 일정. 일정에 <code>MessageKey</code>를 숨김 속성으로 넣어 중복 방지. 기한 없는 할 일은 구글 시트 한 장에 줄로 추가</td><td>전용 캘린더라 한 번에 끄거나 지울 수 있음</td></tr>
+<tr><td>④ 아침 알림</td><td>평일 07:30 PC 알림(오늘·내일 마감 목록). 휴대폰은 캘린더 일정 자체 알림 사용</td><td>휴대폰 알림을 새로 만들 필요가 없음</td></tr>
+</tbody></table>
+
+<h2>4. 폴더 구성(안)</h2>
+<div class="card"><code>C:\Users\USER\Documents\Vibe Coding\coolmsg-todo\</code><br>
+<code>collect.py</code> 수집 · <code>extract.py</code> 규칙 추출 · <code>store.py</code> 캘린더·시트 저장 · <code>notify.py</code> 아침 알림 · <code>run.py</code> 묶어 실행<br>
+<code>config.json</code> 설정 · <code>state.json</code> 진행 기록 · <code>credentials.json</code>/<code>token.json</code> 구글 인증(git 제외) · <code>test_extract.py</code> 규칙 시험</div>
+
+<h2>5. 결함 가능성과 대책</h2>
+<table><thead><tr><th>결함 가능성</th><th>대책</th></tr></thead><tbody>
+<tr><td>쿨메신저 갱신으로 표 구조가 바뀜</td><td>실행 때 필요한 열이 있는지 확인하고, 없으면 멈추고 알림</td></tr>
+<tr><td>날짜에 연도가 없음(12월 20일)</td><td>받은 날짜 기준으로 가장 가까운 앞날로 계산. 요일이 함께 적혀 있으면 대조해 어긋나면 '확인 필요' 표시</td></tr>
+<tr><td>잘못 뽑은 할 일</td><td>일정 설명에 쪽지 제목·보낸 사람을 넣어 바로 확인 가능. 처음 2주는 '검토' 모드(캘린더 대신 목록만)</td></tr>
+<tr><td>PC가 꺼져 있던 동안의 쪽지</td><td>로그온 때 실행해 밀린 쪽지를 처리</td></tr>
+<tr class="warn"><td>개인정보(학생 명단 등) 외부 전송</td><td>기본은 규칙만 사용. AI는 사용자가 켤 때만, 가린 글만 전송</td></tr>
+</tbody></table>
+</body></html>
