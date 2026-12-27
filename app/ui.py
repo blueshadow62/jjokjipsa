@@ -31,11 +31,13 @@ from app.config import AppConfig, save_config, set_windows_autostart
 from app.discovery import check_db_compatibility, find_coolmsg_dbs
 from app.models import DBInfo, PrivacyConfig
 from app.notify_telegram import TelegramError, TelegramNotifier
+from app.state import StateStore, get_default_data_dir
 from app.sync_google import (
     GoogleAuthError,
     GoogleCalendarClient,
     GoogleCalendarError,
     get_default_token_path,
+    move_synced_todos,
     run_oauth_loopback_flow,
 )
 
@@ -834,6 +836,8 @@ class ChannelPanel(ttk.Frame):
         self.reminder_time = tk.StringVar(self, cfg.reminder_time)
         self.calendar = tk.BooleanVar(self, cfg.enable_google_calendar)
         self.secret_path = tk.StringVar(self, cfg.google_client_secret_path)
+        self.calendar_id = tk.StringVar(self, "" if cfg.google_calendar_id == "primary" else cfg.google_calendar_id)
+        self._calendar_labels: dict[str, str] = {}
         self.review_prefix = tk.BooleanVar(self, cfg.calendar_review_prefix)
         self._google_busy = False
         self.token = tk.StringVar(self, cfg.telegram_bot_token)
@@ -973,25 +977,42 @@ class ChannelPanel(ttk.Frame):
         for target in (drop_box, drop_title, secret_entry, browse_btn, drop_hint):
             _enable_file_drop(target, self._on_secret_drop)
 
+        ttk.Label(area, text="등록할 캘린더 (비워두면 기본 내 캘린더)", style="Card.TLabel").grid(
+            row=2, column=0, columnspan=2, sticky="w", pady=(gap, _px(self, 4))
+        )
+        self._cal_combo = ttk.Combobox(area, textvariable=self.calendar_id)
+        self._cal_combo.grid(row=3, column=0, sticky="ew", padx=(0, gap))
+        self._load_cal_btn = _button(area, "목록 불러오기", self.load_calendars)
+        self._load_cal_btn.grid(row=3, column=1)
+        _note(
+            area,
+            "캘린더 ID를 직접 붙여 넣거나 '목록 불러오기'로 선택하십시오. (목록 조회는 재로그인 1회 필요)",
+        ).grid(row=4, column=0, columnspan=2, sticky="ew", pady=(_px(self, 4), 0))
+
         prefix_check = ttk.Checkbutton(
             area, text="[확인] 검토 접두사 붙이기 (초기 1주 권장)", variable=self.review_prefix
         )
-        prefix_check.grid(row=2, column=0, columnspan=2, sticky="w", pady=gap)
+        prefix_check.grid(row=5, column=0, columnspan=2, sticky="w", pady=gap)
         actions = ttk.Frame(area, style="Card.TFrame")
-        actions.grid(row=3, column=0, columnspan=2, sticky="w")
+        actions.grid(row=6, column=0, columnspan=2, sticky="w")
         self._login_btn = _button(actions, "구글 계정 로그인", self.google_login)
         self._login_btn.pack(side="left")
         self._calendar_test_btn = _button(actions, "캘린더 연결 테스트", self.test_calendar)
         self._calendar_test_btn.pack(side="left", padx=gap)
+        self._move_cal_btn = _button(actions, "기존 일정 이동", self.move_existing_events)
+        self._move_cal_btn.pack(side="left")
         self.google_status = _note(area, "", style="Card.TLabel")
-        self.google_status.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(_px(self, 12), 0))
+        self.google_status.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(_px(self, 12), 0))
         self.google_status.grid_remove()
-        self._google_widgets: list[tk.Widget] = [secret_entry, browse_btn, prefix_check]
+        self._google_widgets: list[tk.Widget] = [secret_entry, browse_btn, self._cal_combo, prefix_check]
 
     def _sync_google(self) -> None:
         on = self.calendar.get()
         _set_enabled(self._google_widgets, on)
-        _set_enabled([self._login_btn, self._calendar_test_btn], on and not self._google_busy)
+        _set_enabled(
+            [self._login_btn, self._calendar_test_btn, self._load_cal_btn, self._move_cal_btn],
+            on and not self._google_busy,
+        )
 
     def _sync(self) -> None:
         self._sync_google()
@@ -1070,9 +1091,71 @@ class ChannelPanel(ttk.Frame):
             lambda _token: self._report_google("구글 계정에 로그인했습니다. '캘린더 연결 테스트'로 확인하십시오.", ok=True),
         )
 
-    def test_calendar(self) -> None:
+    def _calendar_id_value(self) -> str:
+        raw = self.calendar_id.get().strip()
+        if not raw:
+            return "primary"
+        return self._calendar_labels.get(raw, raw)
+
+    def _make_google_client(self) -> GoogleCalendarClient:
         secret = self._secret_value()
-        client = GoogleCalendarClient(client_secret_path=Path(secret) if secret else None)
+        return GoogleCalendarClient(
+            client_secret_path=Path(secret) if secret else None,
+            calendar_id=self._calendar_id_value(),
+        )
+
+    def load_calendars(self) -> None:
+        client = self._make_google_client()
+
+        def on_ok(calendars: list[dict[str, Any]]) -> None:
+            self._calendar_labels.clear()
+            labels: list[str] = []
+            current_id = self._calendar_id_value()
+            matched_label = ""
+            for cal in calendars:
+                cid = cal["id"]
+                label = f"{cal['summary']} (기본)" if cal.get("primary") else f"{cal['summary']} ({cid})"
+                self._calendar_labels[label] = "primary" if cal.get("primary") else cid
+                labels.append(label)
+                if cid == current_id or (cal.get("primary") and current_id == "primary"):
+                    matched_label = label
+            self._cal_combo.configure(values=labels)
+            if matched_label:
+                self.calendar_id.set(matched_label)
+            self._report_google(f"캘린더 {len(labels)}개를 불러왔습니다. 위 목록에서 선택하십시오.", ok=True)
+
+        self._call_google("구글 캘린더 목록을 불러오는 중입니다…", client.list_calendars, on_ok)
+
+    def move_existing_events(self) -> None:
+        dest = self._calendar_id_value()
+        if dest == "primary":
+            self._report_google("먼저 이동할 대상 캘린더(예: 학교 업무계획)를 선택하거나 ID를 입력하십시오.", ok=False)
+            return
+        if not messagebox.askyesno(
+            APP_DISPLAY_NAME,
+            "기본 캘린더에 이미 등록된 쪽집사 일정을 선택한 캘린더로 옮길까요?\n(이동 후 아래 '저장'을 눌러 대상 캘린더를 확정하십시오.)",
+            parent=self,
+        ):
+            return
+        client = self._make_google_client()
+
+        def work() -> tuple[int, int, int]:
+            store = StateStore(get_default_data_dir() / "state.db")
+            return move_synced_todos(store, client, dest, source_calendar_id="primary")
+
+        def on_ok(result: tuple[int, int, int]) -> None:
+            moved, skipped, failed = result
+            msg = f"기존 일정 이동 완료: {moved}건 이동"
+            if skipped:
+                msg += f", {skipped}건 이미 없음/이동됨"
+            if failed:
+                msg += f", {failed}건 실패"
+            self._report_google(msg, ok=(failed == 0))
+
+        self._call_google("기존 일정을 선택한 캘린더로 옮기는 중입니다…", work, on_ok)
+
+    def test_calendar(self) -> None:
+        client = self._make_google_client()
         self._call_google(
             "구글 캘린더 연결을 확인하는 중입니다…",
             client.test_connection,
@@ -1181,6 +1264,7 @@ class ChannelPanel(ttk.Frame):
         cfg.reminder_time = normalize_hhmm(self.reminder_time.get()) or cfg.reminder_time
         cfg.enable_google_calendar = self.calendar.get()
         cfg.google_client_secret_path = self._secret_value()
+        cfg.google_calendar_id = self._calendar_id_value()
         cfg.calendar_review_prefix = self.review_prefix.get()
         cfg.telegram_bot_token = self.token.get().strip()
         cfg.telegram_chat_id = self.chat_id.get().strip()

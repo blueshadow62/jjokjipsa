@@ -99,7 +99,7 @@ class JjokjipsaService:
         if not cfg.enable_google_calendar:
             return None
         sec = Path(cfg.google_client_secret_path) if cfg.google_client_secret_path else None
-        return GoogleCalendarClient(client_secret_path=sec)
+        return GoogleCalendarClient(client_secret_path=sec, calendar_id=cfg.google_calendar_id)
 
     @staticmethod
     def _default_ai(cfg: AppConfig) -> Optional[AIAdapter]:

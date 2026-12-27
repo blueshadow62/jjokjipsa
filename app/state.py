@@ -221,6 +221,19 @@ class StateStore:
 
     # ---- queries for sync & briefing & update matching ----
 
+    def list_synced_event_ids(self) -> list[str]:
+        """구글 캘린더에 이미 동기화된 고유 event_id 목록."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT DISTINCT event_id
+                FROM todos
+                WHERE sync_status = 'synced' AND event_id IS NOT NULL AND event_id != ''
+                ORDER BY message_key ASC
+                """
+            ).fetchall()
+            return [str(r["event_id"]) for r in rows]
+
     def list_pending_sync_todos(self) -> list[dict]:
         """캘린더/외부 동기화가 필요한 pending 또는 failed 할 일 목록."""
         with self._connect() as conn:

@@ -206,6 +206,56 @@ class TestM3ServiceIntegration(unittest.TestCase):
             self.assertEqual(r.calendar_synced, 1)
             self.assertEqual(len(posted), 1)
 
+    def test_custom_calendar_id_list_and_move(self) -> None:
+        from app.sync_google import GoogleCalendarError, move_synced_todos
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp_dir = Path(td)
+            tok_path = tmp_dir / "google_token.json"
+            _write_token(tok_path)
+            store = StateStore(tmp_dir / "state.db")
+
+            # Seed one synced todo
+            msg = RawMessage(50, "", datetime(2026, 12, 21, 9, 0), "김(연구부)", "연구부", "업무계획", "12/24까지 제출", 5)
+            todo = ExtractedTodo(50, date(2026, 12, 24), None, "12/24", "제출", "제출", "업무계획", 0.9)
+            store.save_batch_and_advance_cursor([(msg, [todo], ["[연구부] 업무계획"])], 50)
+            ev_id = store.list_pending_sync_todos()[0]["event_id"]
+            store.update_sync_status(ev_id, "synced")
+
+            calls = []
+            dest_id = "school123@group.calendar.google.com"
+
+            def fake_http(method, url, *, headers=None, body=None, timeout=12.0):
+                calls.append((method, url))
+                if "calendarList" in url:
+                    return 200, {
+                        "items": [
+                            {"id": dest_id, "summary": "학교 업무계획", "primary": False},
+                            {"id": "user@gmail.com", "summary": "내 캘린더", "primary": True},
+                        ]
+                    }
+                if "/move?" in url:
+                    return 200, {"id": ev_id}
+                return 200, {"summary": "학교 업무계획"}
+
+            client = GoogleCalendarClient(token_path=tok_path, calendar_id=dest_id, http_request=fake_http)
+            self.assertEqual(client.test_connection(), "학교 업무계획")
+            self.assertIn("school123%40group.calendar.google.com/events", calls[-1][1])
+
+            cals = client.list_calendars()
+            self.assertEqual([c["summary"] for c in cals], ["내 캘린더", "학교 업무계획"])
+
+            moved, skipped, failed = move_synced_todos(store, client, dest_id)
+            self.assertEqual((moved, skipped, failed), (1, 0, 0))
+            self.assertIn(f"/calendars/primary/events/{ev_id}/move?destination=school123%40group.calendar.google.com", calls[-1][1])
+
+            # 403 on calendarList gives clear Korean guidance
+            client403 = GoogleCalendarClient(
+                token_path=tok_path, http_request=lambda m, u, **k: (403, {"error": {"message": "forbidden"}})
+            )
+            with self.assertRaisesRegex(GoogleCalendarError, "목록 읽기 권한"):
+                client403.list_calendars()
+
 
 if __name__ == "__main__":
     unittest.main()

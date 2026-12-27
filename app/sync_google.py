@@ -29,10 +29,14 @@ from app.state import StateStore, get_default_data_dir
 
 logger = logging.getLogger(__name__)
 
-CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.events"
+CALENDAR_SCOPE = (
+    "https://www.googleapis.com/auth/calendar.events "
+    "https://www.googleapis.com/auth/calendar.calendarlist.readonly"
+)
 _AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 _TOKEN_URL = "https://oauth2.googleapis.com/token"
-_CAL_BASE = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
+_CAL_API_ROOT = "https://www.googleapis.com/calendar/v3"
+_CAL_BASE = f"{_CAL_API_ROOT}/calendars/primary/events"
 
 
 class GoogleAuthError(RuntimeError):
@@ -198,11 +202,17 @@ class GoogleCalendarClient:
         *,
         token_path: Optional[Path] = None,
         client_secret_path: Optional[Path] = None,
+        calendar_id: str = "primary",
         http_request: Callable[..., tuple[int, dict[str, Any]]] = _default_http_request,
     ) -> None:
         self.token_path = token_path or get_default_token_path()
         self.client_secret_path = client_secret_path
+        self.calendar_id = (calendar_id or "").strip() or "primary"
         self._http = http_request
+
+    def _events_base(self, calendar_id: Optional[str] = None) -> str:
+        cid = (calendar_id if calendar_id is not None else self.calendar_id).strip() or "primary"
+        return f"{_CAL_API_ROOT}/calendars/{urllib.parse.quote(cid, safe='')}/events"
 
     def _load_token(self) -> dict[str, Any]:
         if not self.token_path.is_file():
@@ -270,11 +280,58 @@ class GoogleCalendarClient:
         return status, data
 
     def test_connection(self) -> str:
-        """calendar.events 권한으로 기본 캘린더 이벤트 목록(1건)을 조회해 연결 정상 여부 확인."""
-        status, data = self._api("GET", f"{_CAL_BASE}?maxResults=1")
+        """calendar.events 권한으로 대상 캘린더 이벤트 목록(1건)을 조회해 연결 정상 여부 확인."""
+        status, data = self._api("GET", f"{self._events_base()}?maxResults=1")
         if status != 200:
             raise GoogleCalendarError(f"캘린더 연결 실패 (HTTP {status})")
-        return str(data.get("summary") or "기본 캘린더")
+        return str(data.get("summary") or self.calendar_id)
+
+    def list_calendars(self) -> list[dict[str, Any]]:
+        """쓰기 가능한 내 구글 캘린더 목록을 반환한다 (기본 캘린더 우선)."""
+        status, data = self._api("GET", f"{_CAL_API_ROOT}/users/me/calendarList?minAccessRole=writer")
+        if status == 403:
+            raise GoogleCalendarError(
+                "캘린더 목록 읽기 권한이 없습니다. '구글 계정 로그인'을 한 번 다시 하거나, 캘린더 ID를 직접 입력하십시오."
+            )
+        if status != 200:
+            raise GoogleCalendarError(f"캘린더 목록 조회 실패 (HTTP {status})")
+        items = data.get("items") or []
+        calendars: list[dict[str, Any]] = []
+        for item in items:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            calendars.append(
+                {
+                    "id": str(item["id"]),
+                    "summary": str(item.get("summaryOverride") or item.get("summary") or item["id"]),
+                    "primary": bool(item.get("primary")),
+                }
+            )
+        calendars.sort(key=lambda c: (not c["primary"], c["summary"].lower()))
+        return calendars
+
+    def move_event(
+        self,
+        event_id: str,
+        destination_calendar_id: str,
+        *,
+        source_calendar_id: str = "primary",
+    ) -> Literal["moved", "not_found"]:  # type: ignore[name-defined]
+        """이미 등록된 일정을 다른 캘린더로 이동한다."""
+        dest = destination_calendar_id.strip()
+        src = source_calendar_id.strip() or "primary"
+        if not dest or dest == src:
+            return "not_found"
+        url = (
+            f"{self._events_base(src)}/{urllib.parse.quote(event_id, safe='')}/move"
+            f"?destination={urllib.parse.quote(dest, safe='')}"
+        )
+        status, data = self._api("POST", url)
+        if status == 200:
+            return "moved"
+        if status in (404, 410):
+            return "not_found"
+        raise GoogleCalendarError(f"일정 이동 실패 (HTTP {status}): {data.get('error', {}).get('message', '')}")
 
     @staticmethod
     def build_event_body(
@@ -311,7 +368,7 @@ class GoogleCalendarClient:
 
     def insert_event(self, event_body: dict[str, Any]) -> Literal["created", "exists"]:  # type: ignore[name-defined]
         """결정적 event_id로 일정 등록. 409(이미 존재/사용자 삭제)이면 중복 생성하지 않고 'exists' 반환."""
-        status, data = self._api("POST", _CAL_BASE, event_body)
+        status, data = self._api("POST", self._events_base(), event_body)
         if status in (200, 201):
             return "created"
         if status == 409:
@@ -320,13 +377,44 @@ class GoogleCalendarClient:
 
     def patch_event(self, event_id: str, patch_body: dict[str, Any]) -> bool:
         """기존 일정 수정(PATCH). 사용자가 이미 지운 일정(404/410)이면 False 반환."""
-        url = f"{_CAL_BASE}/{urllib.parse.quote(event_id, safe='')}"
+        url = f"{self._events_base()}/{urllib.parse.quote(event_id, safe='')}"
         status, data = self._api("PATCH", url, patch_body)
         if status == 200:
             return True
         if status in (404, 410):
             return False
         raise GoogleCalendarError(f"일정 수정 실패 (HTTP {status}): {data.get('error', {}).get('message', '')}")
+
+
+def move_synced_todos(
+    store: StateStore,
+    client: GoogleCalendarClient,
+    destination_calendar_id: str,
+    *,
+    source_calendar_id: str = "primary",
+) -> tuple[int, int, int]:
+    """이미 동기화된 일정들을 source_calendar_id에서 destination_calendar_id로 일괄 이동한다.
+
+    Returns:
+        (moved_count, skipped_count, failed_count)
+    """
+    dest = destination_calendar_id.strip()
+    if not dest or dest == (source_calendar_id.strip() or "primary"):
+        raise GoogleCalendarError("이동할 대상 캘린더 ID가 기본 캘린더와 같거나 비어 있습니다.")
+    moved = skipped = failed = 0
+    for event_id in store.list_synced_event_ids():
+        try:
+            outcome = client.move_event(event_id, dest, source_calendar_id=source_calendar_id)
+            if outcome == "moved":
+                moved += 1
+            else:
+                skipped += 1
+        except GoogleAuthError:
+            raise
+        except GoogleCalendarError as exc:
+            logger.warning("캘린더 일정 이동 실패 (%s): %s", event_id, exc)
+            failed += 1
+    return moved, skipped, failed
 
 
 def sync_pending_todos(

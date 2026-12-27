@@ -38,6 +38,7 @@ class AppConfig:
     enable_telegram_briefing: bool = True
     enable_google_calendar: bool = False
     google_client_secret_path: str = ""
+    google_calendar_id: str = "primary"               # "primary" 또는 특정 캘린더 ID (...group.calendar.google.com)
     calendar_review_prefix: bool = True               # 초기 1주 실전 검증용 [확인] 접두사
 
     # 3. 텔레그램 설정
