@@ -40,6 +40,7 @@ from app.sync_google import (
     move_synced_todos,
     run_oauth_loopback_flow,
 )
+from app.usage_notice import write_usage_notice
 
 logger = logging.getLogger(__name__)
 
@@ -282,8 +283,14 @@ def _open_url(url: str) -> None:
         logger.warning("외부 링크 열기 실패")
 
 
-def _link(parent: tk.Misc, text: str, url: str) -> tk.Label:
-    """카드 배경 위에서 브라우저로 열리는 하이퍼링크 라벨."""
+def _link(parent: tk.Misc, text: str, target: str | Callable[[], None]) -> tk.Label:
+    """URL을 열거나 콜백을 실행하는 키보드 접근 가능한 링크."""
+    def activate(_event: tk.Event) -> None:
+        if callable(target):
+            target()
+        else:
+            _open_url(target)
+
     base_font = tkfont.nametofont("TkDefaultFont")
     normal_font = tkfont.Font(root=parent, font=base_font)
     hover_font = tkfont.Font(root=parent, font=base_font)
@@ -302,9 +309,9 @@ def _link(parent: tk.Misc, text: str, url: str) -> tk.Label:
     label.bind("<Leave>", lambda _e: label.configure(fg=theme.COLOR["brand_primary"], font=normal_font))
     label.bind("<FocusIn>", lambda _e: label.configure(fg=theme.COLOR["brand_hover"], font=hover_font))
     label.bind("<FocusOut>", lambda _e: label.configure(fg=theme.COLOR["brand_primary"], font=normal_font))
-    label.bind("<Button-1>", lambda _e: _open_url(url))
-    label.bind("<Return>", lambda _e: _open_url(url))
-    label.bind("<space>", lambda _e: _open_url(url))
+    label.bind("<Button-1>", activate)
+    label.bind("<Return>", activate)
+    label.bind("<space>", activate)
     return label
 
 
@@ -1815,6 +1822,7 @@ class SettingsDialog(tk.Toplevel):
         ttk.Label(footer, text=f"{APP_DISPLAY_NAME} v{__version__} · © 2026 blueshadow62", style="Note.TLabel").pack(
             side="left"
         )
+        _link(footer, "이용 안내", self._open_usage_notice).pack(side="left", padx=(_px(self, 12), 0))
         cancel_btn = _button(footer, "취소", self.destroy)
         _button(footer, "저장", self.save, "Primary").pack(side="right")
         cancel_btn.pack(side="right", padx=_px(self, 8))
@@ -1840,6 +1848,20 @@ class SettingsDialog(tk.Toplevel):
         _place_window(self, 740, 780)
         self.lift()
         self.focus_force()
+
+    def _open_usage_notice(self) -> None:
+        try:
+            path = write_usage_notice()
+        except OSError:
+            messagebox.showwarning(APP_DISPLAY_NAME, "이용 안내 파일을 만들지 못했습니다.", parent=self)
+            return
+
+        try:
+            if webbrowser.open(path.as_uri()):
+                return
+        except (OSError, webbrowser.Error):
+            logger.warning("이용 안내 열기 실패")
+        messagebox.showwarning(APP_DISPLAY_NAME, f"브라우저를 열지 못했습니다. 파일을 직접 여십시오.\n{path}", parent=self)
 
     def save(self) -> None:
         for tab, panel in self._panels:
