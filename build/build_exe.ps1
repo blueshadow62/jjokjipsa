@@ -70,6 +70,7 @@ python -m PyInstaller `
     --name "Jjokjipsa" `
     --icon "$ProjectRoot\build\assets\jjokjipsa.ico" `
     --version-file "$ProjectRoot\build\assets\version_info.txt" `
+    --add-data "$ProjectRoot\help\privacy.html:help" `
     --hidden-import "pystray._win32" `
     --hidden-import "PIL._tkinter_finder" `
     "$ProjectRoot\app\main.py"

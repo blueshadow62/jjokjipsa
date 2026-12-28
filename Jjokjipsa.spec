@@ -2,10 +2,10 @@
 
 
 a = Analysis(
-    ['C:/Users/USER/Documents/Vibe Coding/coolmsg-todo/app/main.py'],
+    ['app/main.py'],
     pathex=[],
     binaries=[],
-    datas=[],
+    datas=[('help/privacy.html', 'help')],
     hiddenimports=['pystray._win32', 'PIL._tkinter_finder'],
     hookspath=[],
     hooksconfig={},
@@ -35,6 +35,6 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    version='C:/Users/USER/Documents/Vibe Coding/coolmsg-todo/build/assets/version_info.txt',
-    icon=['C:/Users/USER/Documents/Vibe Coding/coolmsg-todo/build/assets/jjokjipsa.ico'],
+    version='build/assets/version_info.txt',
+    icon=['build/assets/jjokjipsa.ico'],
 )

@@ -92,6 +92,7 @@ def render_usage_notice() -> str:
     <p>소개할 때 <a href="{repo_url}" rel="noreferrer">{app_name} · {author}</a>와 저장소 링크를 붙여 주세요.</p>
   </section>
   <footer>
+    <p><a href="privacy.html">개인정보처리방침</a></p>
     <p>{escape(APP_COPYRIGHT)}</p>
     <p>{escape(APP_DISCLAIMER)}</p>
   </footer>
@@ -102,7 +103,11 @@ def render_usage_notice() -> str:
 
 
 def write_usage_notice() -> Path:
+    # PyInstaller도 소스와 같은 상대 경로에 방침 파일을 담는다.
+    privacy_source = Path(__file__).resolve().parents[1] / "help" / "privacy.html"
+    privacy_html = privacy_source.read_bytes()
     path = (get_default_data_dir() / "help" / "usage.html").resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
+    path.with_name("privacy.html").write_bytes(privacy_html)
     path.write_text(render_usage_notice(), encoding="utf-8")
     return path
