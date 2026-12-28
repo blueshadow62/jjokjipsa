@@ -1,0 +1,30 @@
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers=(1, 1, 2, 0),
+    prodvers=(1, 1, 2, 0),
+    mask=0x3f,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo([
+      StringTable(
+        '041204b0',
+        [
+          StringStruct('CompanyName', 'blueshadow62'),
+          StringStruct('FileDescription', '쪽집사 (Jjokjipsa)'),
+          StringStruct('FileVersion', '1.1.2'),
+          StringStruct('InternalName', 'Jjokjipsa'),
+          StringStruct('LegalCopyright', '© 2026 blueshadow62. All rights reserved.'),
+          StringStruct('OriginalFilename', 'Jjokjipsa.exe'),
+          StringStruct('ProductName', '쪽집사'),
+          StringStruct('ProductVersion', '1.1.2'),
+        ]
+      )
+    ]),
+    VarFileInfo([VarStruct('Translation', [1042, 1200])])
+  ]
+)

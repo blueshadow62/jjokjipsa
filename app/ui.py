@@ -18,7 +18,7 @@ from typing import Any, Callable, Optional
 
 from PIL import Image, ImageDraw, ImageTk
 
-from app import APP_DISPLAY_NAME, GITHUB_REPO, __version__, theme
+from app import APP_COPYRIGHT, APP_DISCLAIMER, APP_DISPLAY_NAME, GITHUB_REPO, __version__, theme
 from app.updater import check_for_update
 from app.ai_adapter import (
     AIAdapterError,
@@ -1769,6 +1769,8 @@ class UpdatePanel(ttk.Frame):
         self.status = _note(body, "", style="Card.TLabel")
         self.status.pack(fill="x", pady=(_px(self, 12), 0))
         self.status.pack_forget()
+        divider(body).pack(fill="x", pady=(_px(self, 16), _px(self, 12)))
+        _note(body, f"{APP_COPYRIGHT}\n{APP_DISCLAIMER}").pack(fill="x")
 
     def check_update(self) -> None:
         if self._busy:
@@ -1810,6 +1812,9 @@ class SettingsDialog(tk.Toplevel):
         self._on_saved = on_saved
 
         footer = _footer(self)
+        ttk.Label(footer, text=f"{APP_DISPLAY_NAME} v{__version__} · © 2026 blueshadow62", style="Note.TLabel").pack(
+            side="left"
+        )
         cancel_btn = _button(footer, "취소", self.destroy)
         _button(footer, "저장", self.save, "Primary").pack(side="right")
         cancel_btn.pack(side="right", padx=_px(self, 8))

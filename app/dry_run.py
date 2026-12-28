@@ -16,6 +16,7 @@ from html import escape
 from pathlib import Path
 from typing import Optional, Sequence
 
+from app import APP_COPYRIGHT, APP_DISCLAIMER, APP_DISPLAY_NAME, __version__
 from app.collect import fetch_messages_by_date_range
 from app.discovery import find_best_db
 from app.extract import extract_todos
@@ -472,6 +473,18 @@ body {
   color: var(--color-brand-primary);
 }
 
+.report-footer {
+  margin-top: var(--space-300);
+  padding-top: var(--space-150);
+  border-top: 1px solid var(--color-border-subtle);
+  font-size: var(--font-size-caption);
+  color: var(--color-text-muted);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-100);
+}
+
 table {
   width: 100%;
   border-collapse: collapse;
@@ -812,6 +825,10 @@ def render_report(messages: Sequence[RawMessage], start: date, end: date, *, see
     </table>
   </div>
 </section>
+<footer class="report-footer">
+  <span>{escape(APP_DISPLAY_NAME)} v{escape(__version__)} · {escape(APP_COPYRIGHT)}</span>
+  <span>{escape(APP_DISCLAIMER)}</span>
+</footer>
 </main><script>{_JS}</script></body></html>
 """
 

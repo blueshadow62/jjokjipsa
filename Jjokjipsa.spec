@@ -35,5 +35,6 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    version='C:/Users/USER/Documents/Vibe Coding/coolmsg-todo/build/assets/version_info.txt',
     icon=['C:/Users/USER/Documents/Vibe Coding/coolmsg-todo/build/assets/jjokjipsa.ico'],
 )
